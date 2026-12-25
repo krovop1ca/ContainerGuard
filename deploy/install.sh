@@ -4,15 +4,45 @@ set -euo pipefail
 umask 077
 
 units=(cg10-plugin.service cg10-engine.service cg10-panel.service)
+systemctl_reader=(systemctl)
 unitdir=/etc/systemd/system
 engine=/var/lib/cg10-engine
 uv_hash=e930174cfb1365088be3adfe0c11fc34bf7416696210a38d696fc028c9b0d001
 
 fail_install() { printf 'ContainerGuard: %s\n' "$*" >&2; exit 1; }
 
+select_systemctl_reader() {
+    local version
+    if version=$(systemctl show -p Version --value 2>/dev/null) && [[ -n $version ]]; then
+        systemctl_reader=(systemctl)
+    elif version=$(sudo -n systemctl show -p Version --value) && [[ -n $version ]]; then
+        systemctl_reader=(sudo -n systemctl)
+    else
+        fail_install 'Не удалось прочитать состояние системного менеджера напрямую или через sudo -n.'
+    fi
+}
+
+systemctl_read() {
+    [[ $# -ge 2 && $# -le 3 ]] || return 2
+    local action=$1 unit=$2 property=${3:-}
+    [[ $unit =~ ^cg10-(plugin|engine|panel)\.service$ ]] || return 2
+    case "$action" in
+        show)
+            [[ $property =~ ^(LoadState|DropInPaths|FragmentPath|WorkingDirectory|User|Description)$ ]] || return 2
+            "${systemctl_reader[@]}" show "$unit" -p "$property" --value ;;
+        is-active|is-enabled)
+            [[ $# -eq 2 ]] || return 2
+            "${systemctl_reader[@]}" "$action" --quiet "$unit" ;;
+        *) return 2 ;;
+    esac
+}
+
 unit_state() {
-    local state
-    state=$(systemctl show "$1" -p LoadState --value) || [[ $state == not-found ]] || return 1
+    local state status=0
+    state=$(systemctl_read show "$1" LoadState) || status=$?
+    if [[ ! $state =~ ^[a-z-]+$ || ( $status != 0 && ! ( $status == 4 && $state == not-found ) ) ]]; then
+        fail_install "Не удалось прочитать LoadState службы $1."
+    fi
     printf '%s\n' "$state"
 }
 
@@ -28,6 +58,7 @@ check_host() {
     [[ $uid != 0 && $PWD == "$base" && $base =~ ^/[a-zA-Z0-9_./-]+$ &&
        $(git rev-parse --show-toplevel) == "$base" && $(stat -c %u .) == "$uid" ]] ||
         fail_install 'Запустите от владельца клона в корне репозитория без пробелов в пути.'
+    select_systemctl_reader
 }
 
 check_absent() {
@@ -44,8 +75,46 @@ check_absent() {
     done
 }
 
+check_private_group() {
+    local name gid group owner owner_by_name group_record group_by_name members
+    local field='[^:[:cntrl:]]*' allow_keyed_only=0
+    name=$(id -un) && gid=$(id -g) && group=$(id -gn) || return 1
+    [[ $uid =~ ^[1-9][0-9]*$ && $gid =~ ^[1-9][0-9]*$ &&
+       $name =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*[$]?$ && ! $name =~ ^[0-9]+$ &&
+       $group =~ ^[a-z_][a-z0-9_-]*$ ]] || return 1
+
+    owner=$(getent passwd "$uid") && owner_by_name=$(getent passwd "$name") || return 1
+    [[ $owner == "$owner_by_name" &&
+       $owner =~ ^"$name":$field:"$uid":"$gid":$field:$field:$field$ ]] || return 1
+    group_record=$(getent group "$gid") && group_by_name=$(getent group "$group") || return 1
+    [[ $group_record == "$group_by_name" &&
+       $group_record =~ ^"$group":$field:"$gid":$field$ ]] || return 1
+
+    members=${group_record##*:}
+    [[ -z $members || ( $group == "$name" && $members == "$name" ) ]] || return 1
+    # OS Login can omit the owner and private group from enumeration.
+    if [[ $uid == "$gid" && $members == "$name" ]]; then allow_keyed_only=1; fi
+
+    getent passwd | awk -F: -v name="$name" -v uid="$uid" -v gid="$gid" -v keyed="$allow_keyed_only" '
+        NF != 7 || !$1 || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ { invalid = 1; next }
+        $1 == name || $3 == uid || $4 == gid {
+            if ($1 != name || $3 != uid || $4 != gid) invalid = 1
+            matches++
+        }
+        END { exit (invalid || !NR || matches > 1 || (!matches && !keyed)) }
+    ' || return 1
+    getent group | awk -F: -v group="$group" -v gid="$gid" -v members="$members" -v keyed="$allow_keyed_only" '
+        NF != 4 || !$1 || $3 !~ /^[0-9]+$/ { invalid = 1; next }
+        $1 == group || $3 == gid {
+            if ($1 != group || $3 != gid || $4 != members) invalid = 1
+            matches++
+        }
+        END { exit (invalid || !NR || matches > 1 || (!matches && !keyed)) }
+    '
+}
+
 check_private_state() {
-    local gid file changes options flag
+    local file changes options flag
     [[ -x /usr/bin/dockerd && -x /usr/bin/curl ]] || fail_install 'Проверьте пути dockerd и curl.'
     options=$(/usr/bin/dockerd --help)
     for flag in authorization-plugin containerd-namespace containerd-plugins-namespace ip6tables; do
@@ -53,9 +122,7 @@ check_private_state() {
     done
     changes=$(git status --porcelain)
     [[ -z $changes ]] || fail_install 'До установки нужна чистая рабочая копия.'
-    gid=$(id -g)
-    [[ $(id -gn) =~ ^[a-z_][a-z0-9_-]*$ && $(getent group "$gid" | cut -d: -f4) == "" &&
-       $(getent passwd | awk -F: -v g="$gid" '$4==g{n++} END{print n}') == 1 ]] ||
+    check_private_group ||
         fail_install 'Нужна отдельная основная группа без других участников.'
     [[ ! -L .state ]] || fail_install 'Вместо .state обнаружена ссылка.'
     mkdir -p -m 700 .state
@@ -127,8 +194,8 @@ PY
 verify_initial() {
     local u attempt
     for u in "${units[@]}"; do
-        systemctl is-enabled --quiet "$u"
-        systemctl is-active --quiet "$u"
+        systemctl_read is-enabled "$u"
+        systemctl_read is-active "$u"
     done
     for attempt in {1..12}; do
         if timeout 6 "$stage/.venv/bin/guard-panel" check >/dev/null 2>&1 &&

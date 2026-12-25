@@ -18,20 +18,21 @@ has_panel=no
 if [[ -f $unitdir/cg10-panel.service ]]; then has_panel=yes; fi
 for u in "${units[@]}"; do
     file="$unitdir/$u"
-    [[ ! -L $file && -z $(systemctl show "$u" -p DropInPaths --value) ]]
+    drop_ins=$(systemctl_read show "$u" DropInPaths)
+    [[ ! -L $file && -z $drop_ins ]]
     if [[ $u == cg10-panel.service && $has_panel == no ]]; then
         [[ ! -e $file && $(unit_state "$u") == not-found ]]
         continue
     fi
-    [[ $(systemctl show "$u" -p FragmentPath --value) == "$file" ]]
+    [[ $(systemctl_read show "$u" FragmentPath) == "$file" ]]
     [[ $(stat -c %u:%a "$file") == 0:644 ]]
     grep -Eq '^# ContainerGuard managed (lab|panel) v1$' "$file"
-    systemctl is-enabled --quiet "$u"
-    systemctl is-active --quiet "$u"
+    systemctl_read is-enabled "$u"
+    systemctl_read is-active "$u"
 done
-[[ $(systemctl show cg10-plugin -p WorkingDirectory --value) == "$base" ]]
-[[ $(systemctl show cg10-plugin -p User --value) == "$uid" ]]
-[[ $(systemctl show cg10-engine -p Description --value) == 'ContainerGuard lab Docker' ]]
+[[ $(systemctl_read show cg10-plugin.service WorkingDirectory) == "$base" ]]
+[[ $(systemctl_read show cg10-plugin.service User) == "$uid" ]]
+[[ $(systemctl_read show cg10-engine.service Description) == 'ContainerGuard lab Docker' ]]
 source scripts/lab-client.sh
 idle() {
     timeout 6 docker info -f '{{.DockerRootDir}} {{json .Plugins.Authorization}} {{.ContainersRunning}} {{.ContainersPaused}}' |

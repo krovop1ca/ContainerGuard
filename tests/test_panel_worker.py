@@ -1,6 +1,7 @@
 """Настоящий отдельный процесс плагина с перенесёнными в tmp Unix-сокетами."""
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -13,9 +14,11 @@ from containerguard.panel.backend import Backend
 from containerguard.panel.main import make_server
 from containerguard.panel.auth import Sessions
 
-# Перенаправление всех Unix-сокетов процесса в отдельный временный каталог.
+# Сокеты и права файла guard.sock проверяются во временном каталоге процесса.
 CHILD = """
 import os, socket, runpy
+from functools import partial
+
 class Local(socket.socket):
     def bind(self, path):
         assert self.family == socket.AF_UNIX
@@ -23,7 +26,10 @@ class Local(socket.socket):
     def connect(self, path):
         assert self.family == socket.AF_UNIX
         return super().connect(os.path.basename(path))
+
 socket.socket = Local
+from containerguard.cli import control
+control.start = partial(control.start, path="guard.sock")
 runpy.run_module("containerguard.authz.plugin", run_name="__main__")
 """
 
@@ -51,6 +57,7 @@ def test_actual_worker_restart_stop_and_recovery(monkeypatch):
         with make_server(backend, Sessions(), port=0) as panel:
             try:
                 worker.execute("start")
+                assert stat.S_IMODE(Path("guard.sock").stat().st_mode) == 0o600
                 original = backend.state(uid, "admin")
                 assert original["service"] == "on" and all(original["enabled"].values())
                 worker.execute("restart")
