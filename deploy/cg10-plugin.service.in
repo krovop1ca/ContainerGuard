@@ -1,0 +1,21 @@
+# ContainerGuard managed lab v1
+[Unit]
+Description=ContainerGuard lab plugin
+After=local-fs.target
+Before=cg10-engine.service
+
+[Service]
+Type=exec
+User=@UID@
+Group=@GID@
+WorkingDirectory=@BASE@
+RuntimeDirectory=cg10-plugin cg10-control
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ExecStart=@RELEASE@/.venv/bin/python -u -m containerguard.panel.supervisor
+ExecStartPost=@RELEASE@/.venv/bin/python @RELEASE@/deploy/ready.py
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target

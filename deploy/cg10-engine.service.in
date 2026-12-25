@@ -1,0 +1,29 @@
+# ContainerGuard managed lab v1
+[Unit]
+Description=ContainerGuard lab Docker
+Requires=cg10-plugin.service
+After=cg10-plugin.service
+
+[Service]
+Type=exec
+Delegate=yes
+KillMode=mixed
+TimeoutStopSec=45s
+RuntimeDirectory=cg10-engine
+StateDirectory=cg10-engine
+StateDirectoryMode=0700
+TemporaryFileSystem=/run/docker /run/containerd
+BindReadOnlyPaths=/run/cg10-plugin:/run/docker/plugins
+ExecStartPre=/usr/bin/test -f /var/lib/cg10-engine/.cg10
+ExecStartPre=/bin/sh -eu -c '/usr/bin/curl -q -fsS --noproxy "*" --max-time 3 --unix-socket /run/cg10-plugin/cg10.sock -d "{}" http://localhost/Plugin.Activate | /usr/bin/grep -qw authz'
+ExecStartPre=/bin/sh -eu -c 'echo "{}" > /run/cg10-engine/daemon.json'
+ExecStart=/usr/bin/dockerd --config-file=/run/cg10-engine/daemon.json \
+ --host=unix:///run/cg10-engine/docker.sock --group=@GROUP@ \
+ --pidfile=/run/cg10-engine/dockerd.pid --data-root=/var/lib/cg10-engine/data \
+ --exec-root=/run/cg10-engine/exec --containerd-namespace=cg10 \
+ --containerd-plugins-namespace=cg10-plugins --bridge=none --iptables=false \
+ --ip6tables=false --ip-masq=false --ip-forward=false --userland-proxy=false \
+ --authorization-plugin=cg10
+
+[Install]
+WantedBy=multi-user.target

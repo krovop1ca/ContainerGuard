@@ -1,0 +1,7 @@
+# Одинаковые окончания строк в локальной копии и на Linux-стендах.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary
+*.xlsx binary
+*.zip binary

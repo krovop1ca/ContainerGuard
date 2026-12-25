@@ -1,0 +1,26 @@
+services:
+  probe:
+    image: docker.io/library/busybox:1.36.1@sha256:b7f3d86d6e84fc17718c48bcde1450807faa2d56704205c697b4bd5df7b9e29f
+    platform: linux/amd64
+    pull_policy: never
+    restart: "no"
+    network_mode: none
+    user: "${PROBE_UID:-10001}:${PROBE_UID:-10001}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges=true"]
+    tmpfs:
+      - /work:rw,noexec,nosuid,nodev,size=1m,mode=1777
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        test "$$(id -u)" = "$$1"
+        test "$$(id -g)" = "$$1"
+        test -n "$$2"
+        printf '%s' "$$2" > /work/value
+        test "$$(cat /work/value)" = "$$2"
+        printf 'UID=%s GID=%s\nWORK_OK\n' "$$(id -u)" "$$(id -g)"
+      - probe
+      - "${PROBE_UID:-10001}"
+      - "${PROBE_VALUE:?Set a unique test value}"

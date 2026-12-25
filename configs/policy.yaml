@@ -1,0 +1,11 @@
+mode: enforce
+rules:
+  - id: R01
+  - id: R02
+  - id: R03
+  - id: R04
+  - id: R05
+    allowed_uids: [10001, 10002]
+  - id: R06
+  - id: R07
+  - id: R08

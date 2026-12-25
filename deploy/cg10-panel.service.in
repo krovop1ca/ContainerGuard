@@ -1,0 +1,29 @@
+# ContainerGuard managed panel v1
+[Unit]
+Description=ContainerGuard local panel
+After=local-fs.target
+
+[Service]
+Type=exec
+User=@UID@
+Group=@GID@
+WorkingDirectory=@BASE@
+RuntimeDirectory=cg10-panel
+RuntimeDirectoryMode=0711
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=@RELEASE@/.venv/bin/guard-panel serve
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
