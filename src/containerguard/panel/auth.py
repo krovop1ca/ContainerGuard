@@ -59,12 +59,16 @@ class Sessions:
             return token
 
     def who(self, token):
+        uid, role, _ = self.context(token)
+        return uid, role
+
+    def context(self, token):
         with self.lock:
             self.prune(self.sessions)
             if token not in self.sessions:
                 raise PermissionError
-            uid, _ = self.sessions[token]
-            return uid, self.role(uid)
+            uid, deadline = self.sessions[token]
+            return uid, self.role(uid), deadline
 
     def logout(self, token):
         with self.lock:

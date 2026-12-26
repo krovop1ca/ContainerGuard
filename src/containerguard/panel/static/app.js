@@ -23,6 +23,7 @@ const ill=`<svg class="art" viewBox="0 0 220 156" fill="none" aria-hidden="true"
 <path d="M164 66 193 76v25q0 24-29 39-29-15-29-39V76Z" fill="#135dcc" stroke="#f4f9ff" stroke-width="4"/><path d="m152 101 9 9 16-20" stroke="white" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 paths.graph='M3 3v18h18M7 16v-5m5 5V6m5 10V9';
 paths.copy='M9 8h11v13H9zM15 5V3H4v13h2';
+paths.eyeOff='M2 2l20 20M6 6Q14 2 22 12a20 20 0 0 1-3 3M3 9l-1 3q7 9 15 5';
 paths.play='M6 4v16l14-8Z';paths.stop='M5 5h14v14H5Z';paths.refresh='M21 5v6h-6 M21 11a9 9 0 1 0-2 7';paths.db='M3 6C3 1 21 1 21 6S3 11 3 6V18C3 23 21 23 21 18V6M3 12c0 5 18 5 18 0';
 const accents=['#7352c9','#186acc','#09877d','#c26914','#b34670','#148663','#495abc','#117b99'];
 const rnames=['Привилегии','Сеть хоста','Процессы хоста','Каталоги хоста','Пользователь','Повышение прав','Права ядра','Профиль seccomp'];
@@ -158,6 +159,7 @@ function chartSide(active) {
     ${header('rules','Правила',active==='rules',enabledCount()+'/8')}
     ${btn('rule-check',ic('term')+'Проверка правил',active==='rule-check'?'active':'')}
     ${header('events','Журнал')}${header('status','Состояние',active==='status')}
+    ${maySettings() ? btn('settings',ic('gear')+'Настройки',active==='settings'?'active':'') : ''}
     <div class="bottom"><div class="vm"><div class="flex">${ic('monitor',18)}<b>Локальная ВМ</b></div>
     <div style="margin-top:11px">${esc(state.timezone)}</div></div></div></aside>`;
 }
@@ -446,6 +448,298 @@ function journal(filter,history) {
     <div class="logbody">${table(filtered(filter),history)}</div>`;
 }
 
+paths.spark = 'M10 3c1 6 2 7 8 8-6 1-7 2-8 8-1-6-2-7-8-8 6-1 7-2 8-8ZM19 2v5m-2.5-2.5h5M19 15v6m-3-3h6';
+async function askAssistant(p, proposal=false, sendNow=false) {
+  if (p.busy || (proposal && !p.answer?.confirmation_id)) return;
+  if (!proposal && !p.retention && p.answer?.saved_yandex?.retention && !p.answer.needs_retention) {
+    p.answer = {...p.answer, source:'local', retention:null, needs_retention:true};
+    p.failure = p.copied = '';
+    return redrawDialog(false);
+  }
+  const body = {id:p.value,stage:proposal?'proposal':'local'};
+  const opening = !p.answer && !p.failure;
+  if (p.retention) body.retention = p.retention;
+  if (proposal) {
+    body.confirmation_id = p.answer.confirmation_id;
+    delete p.answer.confirmation_id;
+  } else if (!p.answer?.saved_yandex) p.answer = null;
+  p.reading = !proposal;
+  p.busy = true;
+  p.failure = p.copied = '';
+  redrawDialog(false);
+  try {
+    let data = await request('explain',body,proposal?29000:9500);
+    if (p!==dialogPage) return;
+    if (data.id!==p.value || !Array.isArray(data.issues)) throw new Error();
+    // Только явная кнопка с ценой запускает обе стадии. История и опрос сюда не попадают.
+    if (sendNow && data.provider==='live' && data.confirmation_id && !data.saved_yandex) {
+      proposal = true;
+      p.answer = data;
+      p.reading = false;
+      const ticket = data.confirmation_id;
+      delete data.confirmation_id;
+      redrawDialog(true);
+      data = await request('explain',{...body,stage:'proposal',confirmation_id:ticket},29000);
+      if (p!==dialogPage) return;
+      if (data.id!==p.value || !Array.isArray(data.issues)) throw new Error();
+    }
+    p.answer = data;
+    const current = state.events.find(e=>e.id===p.value);
+    if (current && data.saved_yandex) current.ai='saved';
+    else if (current && data.request_id && data.model && data.provider!=='simulation' &&
+             data.source!=='simulation' && data.model!=='busy' && proposal && sendNow)
+      current.ai='attempted';
+    if (Object.hasOwn(data,'retention')) p.retention = data.retention;
+  } catch (e) {
+    if (p!==dialogPage) return;
+    if (e.status===401) return signIn('Сеанс завершён. Войдите заново.');
+    if (e.status===403 || e.status===404) p.answer = null;
+    else if (p.answer?.saved_yandex) {
+      p.retention = Object.hasOwn(p.answer,'retention') ? p.answer.retention : p.answer.saved_yandex.retention;
+    }
+    p.failure = e.status===404 ? 'Событие недоступно.' :
+      e.status===403 ? 'Нет доступа или истекло подтверждение.' :
+      proposal ? 'Не удалось подтвердить результат. Откройте событие заново, чтобы проверить историю. Автоматического повтора нет.' :
+      'Не удалось получить разбор. Проверьте состояние службы ContainerGuard.';
+  } finally {
+    p.busy = p.reading = false;
+    if (p===dialogPage) {
+      redrawDialog(opening);
+      if (document.activeElement===document.body) dlg.querySelector('.close').focus({preventScroll:true});
+    }
+  }
+}
+
+function assistantRecommendation(p, a) {
+  const choose = a.needs_retention;
+  const choice = p.retention==='persistent' ? 'Да, сохранить' : 'Нет, файлы временные';
+  const actions = choose ? `<div class="ai-question">
+    <span class="ai-caption">Уточнение · R04</span>
+    <h3>Необходимо ли сохранять данные после удаления контейнера?</h3>
+    ${btn('ai-temporary','Нет, файлы временные','control primary')}
+    ${btn('ai-persistent','Да, сохранить','control')}
+    <details class="ai-help"><summary>Пока не знаю</summary>
+      <p>Должен ли следующий контейнер прочитать эти файлы? Если да, их нужно сохранить. Если это только промежуточные расчёты, подойдёт временное хранилище.</p></details></div>` :
+    p.retention ? `<div class="between ai-choice"><span>${choice}</span>${p.busy?'':btn('ai-change','Изменить ответ')}</div>` : '';
+  const heading = 'Локальная рекомендация';
+  return `<section class="ai-fix"><div class="flex">${ic('ok',18)}<h3>${heading}</h3></div>
+    ${a.issues.map(r=>`<p>${a.issues.length>1?'<b>'+esc(r.code)+'</b> · ':''}${esc(
+      choose && r.code==='R04' ? 'Уберите прямое подключение каталога хоста. Выбор хранилища зависит от назначения данных.' : r.advice)}</p>`).join('')}
+    ${actions}${!choose && a.verify ? '<p class="ai-verify">'+esc(a.verify)+'</p>' : ''}
+  </section>`;
+}
+function modelCommand(p) {
+  const a=p.answer, cmd=a.launch_preview;
+  if (a.command_source==='yandex_review' && a.command_review)
+    return `<div class="ai-review">
+      <b>Команда YandexGPT · не прошла проверку</b>
+      <p>Не запускайте эту команду. Параметры расходятся с правилами или исходным запросом. Копирование отключено.</p>
+      <pre><code>${esc(a.command_review)}</code></pre></div>`;
+  if (a.command_source==='local_fallback')
+    return '<p class="ai-warning">В ответе нет команды, прошедшей проверку. Сверьте рекомендации с исходными параметрами ниже.</p>';
+  if (a.command_source!=='yandex'||!cmd) return '';
+  const masked=cmd.includes('***');
+  return `<div class="ai-corrected">
+    <div class="between"><b>Команда YandexGPT${masked?' · черновик':''}</b>
+      ${masked?'':btn('ai-copy',ic(p.copied==='ok'?'ok':'copy',15)+(p.copied==='ok'?'Скопировано':'Копировать'),'ai-copy')}</div>
+    <pre tabindex="0"><code>${esc(cmd)}</code></pre>
+    <p role="status" class="ai-note">${p.copied==='manual'?'Команда выделена. Нажмите Ctrl+C. ':''}
+      Параметры проверены по R01–R08 без запуска. Используйте контекст containerguard.
+      ${masked?'Замените *** своими значениями перед запуском.':''}
+      ${cmd.includes('--publish ')?'Порты ограничены адресом 127.0.0.1.':''}
+      ${a.model_input?.includes('type=bind')?'Файлы из каталога хоста автоматически не переносятся.':''}</p>
+  </div>`;
+}
+function originalCommand(d,a) {
+  const original=a.model_input||a.original_preview;
+  if (!original) return d.out==='deny' && d.op==='create' && state.role==='admin' ?
+    '<p class="ai-note">Параметры этого запроса не сохранены. Восстановить команду по одному коду правила нельзя.</p>' : '';
+  return `<section class="ai-terminal ai-original">
+    <div class="between"><h3>Отклонённый запрос Docker · восстановленные параметры</h3></div>
+    <pre tabindex="0"><code>${esc(original)}</code></pre>
+    <p class="ai-note">${a.model_input?(a.saved_yandex?'Эта версия передана в YandexGPT. ':'При запросе модель получит эту версию. '):''}
+      Показаны сохранённые параметры Docker. Строка из терминала не записывается.</p>
+  </section>`;
+}
+const r07Disclosure = 'Для R07 при наличии данных передаются два признака — задан ли сброс ALL и добавлены ли права.';
+const commandDisclosure = 'Если параметры сохранены, модель получит восстановленный docker run, разрешённый UID, известные образы, порты и точки подключения в контейнере. Значения переменных, пути на хосте и неизвестные имена скрыты как ***. Строка терминала и ID события не передаются.';
+const reasons = {
+  disconnected:'YandexGPT не подключён в этом сеансе. В настройках проверьте доступ и нажмите «Подключить».',
+  owner:'Отправить запрос может только владелец панели.',
+  direct:'Для отправки откройте панель на самой ВМ по адресу http://127.0.0.1:8765/.',
+  unsupported:'Для ИИ нужен отказ при создании контейнера в учебном Docker в Enforce без пропусков проверки.',
+  attempted:'Попытка уже зарегистрирована. Подтверждённого ответа пока нет. Повторная отправка заблокирована.',
+  retention:'Чтобы запросить разбор R04, выберите срок хранения файлов.'
+};
+function proposalBody(p,a) {
+  if (p.busy) return '<p role="status" class="ai-warning">Ожидаю ответ модели… Повторно нажимать не нужно.</p>';
+  if (p.failure) return '<p class="ai-warning">'+esc(p.failure)+'</p>';
+  const outcome = a.model || a.previous_failure?.reason;
+  if (outcome && outcome!=='verified') {
+    const message = {rejected:'Ответ модели отклонён. Подробная причина не сохранилась.',
+      rejected_text:'Текст YandexGPT не прошёл проверку содержимого или формата.',
+      rejected_fix:'Выбранная моделью правка не совпала с правилами этого отказа.',
+      timeout:'Время ожидания модели истекло.',
+      limited:'Достигнут лимит запросов.', busy:'Помощник занят.', forbidden:'Доступ к модели запрещён.',
+      unauthenticated:'Yandex Cloud отклонил ключ. Проверьте подключение в настройках.',
+      invalid_request:'Yandex Cloud не принял формат запроса.',
+      incomplete_response:'Генерация не завершена.',invalid_response:'Не удалось прочитать формат ответа YandexGPT.'}[outcome] || 'Модель недоступна.';
+    const id = a.previous_failure?.request_id ?? (p.answer?.provider==='simulation' ? null : a.request_id);
+    return '<p class="ai-warning">'+(id?'Запись №'+esc(id)+'. ':'')+message+
+      (a.previous_failure?' Повторная отправка отключена.':'')+
+      ' Показана локальная рекомендация.'+'</p>';
+  }
+  if (!a.confirmation_id) return reasons[a.unavailable_reason] ?
+    '<p class="ai-note">'+esc(reasons[a.unavailable_reason])+'</p>' : '';
+  const live = a.provider==='live';
+  return `<div class="ai-consent">
+    <details><summary>Что получит модель</summary>
+      <p>${esc(a.engine)} · ${esc(a.mode)} · ${a.issues.map(r=>esc(r.code)).join(', ')} · Пробелы проверки: ${a.gaps.map(esc).join(', ')||'нет'} · Хранение: ${esc(p.retention||'не указано')}</p>
+      <p>${a.model_input?commandDisclosure:'Восстановленная команда не передаётся.'} ${a.issues.some(r=>r.code==='R07')?r07Disclosure:''}</p></details>
+    ${btn('ai-propose',ic('spark',16)+(live?'Отправить в YandexGPT · 1 платный запрос':'Показать ответ имитатора'),'control')}
+  </div>`;
+}
+function savedYandexBody(saved,d,a,p) {
+  if (!saved) return '';
+  const names = {tmpfs:'Временное хранилище tmpfs', named_volume:'Именованный том',
+    disable_privileged:'Убрать --privileged', private_network:'Убрать --network host',
+    private_pid:'Убрать --pid host', numeric_uid:'Задать --user с разрешённым UID',
+    no_new_privileges:'Добавить --security-opt no-new-privileges=true',
+    drop_all:'Задать --cap-drop ALL без --cap-add', default_seccomp:'Убрать --security-opt seccomp=unconfined'};
+  if (a.launch_preview && a.issues.some(r=>r.code==='R07'))
+    names.drop_all=a.issues.find(r=>r.code==='R07').advice;
+  const choices = Object.entries(saved.selected ?? {})
+    .map(([code,choice]) => `<li><b>${esc(code)}</b> · ${esc(names[choice] || choice)}</li>`);
+  const time = dateTime(saved.timestamp);
+  const timeLabel = choices.length ? 'Ответ получен' : 'Время записи';
+  const text = saved.text;
+  const withCommand = a.command_source==='yandex'||a.command_source==='yandex_review';
+  const denied = d.op==='create' && d.out==='deny' && d.source==='docker';
+  const claimsRun = text && /(?:^|[.!?])\s*контейнер\s+(?:(?:был|уже|успешно)\s+)?(?:запущен|создан|работает|запустился)(?![а-яё])/i.test(text.cause);
+  const fact = text && denied ? `<p class="${claimsRun?'ai-warning':'ai-note'} ai-outcome">
+    <b>По журналу ContainerGuard</b> · Создание заблокировано (${d.rs.map(n=>code(n-1)).join(', ')}).
+    Контейнер не создан и не запускался по этому запросу.
+    ${claimsRun?'Модель ошибочно сообщила о запуске. Ниже сохранён её исходный ответ.':''}</p>` : '';
+  return fact+`<section class="ai-saved">
+    <div class="between"><h3>${text?'Ответ YandexGPT Pro 5.1':'Сохранённый ответ YandexGPT'}</h3>
+      <span class="muted">№${esc(saved.request_id)} · ${timeLabel} ${esc(time)} · ${esc(state.timezone)}</span></div>
+    ${a.text_review?'<p class="ai-warning">Пояснение YandexGPT требует сверки. Команда проверена отдельно.</p>':''}
+    ${text ? `<div class="ai-generated">
+      <p><b>Почему сработала защита</b> ${esc(text.cause)}</p>
+      <p><b>Как изменить запуск</b> ${esc(text.advice)}</p>
+      <p><b>Как проверить</b> ${esc(text.check)}</p>
+    </div>` : withCommand?'<p class="ai-note">Пояснение модели недоступно для безопасного показа. Ниже приведено пояснение ContainerGuard.</p>':
+      choices.length?'<p>Сохранился только выбор модели. Текста объяснения в этой записи нет.</p>':''}
+    ${text||withCommand?modelCommand(p):''}
+    ${choices.length && !a.command_source ? `<p class="ai-note">Выбор модели · параметры из справочника ContainerGuard</p><ul aria-label="Подтверждённый выбор модели">${choices.join('')}</ul>` :
+      choices.length?'':'<p>Текст и выбранный вариант не сохранились. В журнале есть источник, время записи и результат проверки.</p>'}
+    <p class="ai-note">Повторная отправка отключена. Просмотр истории бесплатный.</p>
+  </section>`;
+}
+
+function explanationBody(p,d) {
+  const a = p.answer;
+  if (!a) return `<div role="status" class="ai-note">${p.busy?'Читаю запись журнала…':esc(p.failure)}
+    ${p.failure?btn('ai-retry','Повторить'):''}</div>`;
+  const saved = savedYandexBody(a.saved_yandex,d,a,p);
+  const showOriginal = a.saved_yandex?.text||a.command_source;
+  const foldLocal = a.saved_yandex?.text && a.command_source!=='yandex_review' && !a.text_review;
+  if (!a.issues.length) return saved+'<p>'+esc(a.note||'Подтверждённых нарушений нет.')+'</p>';
+  const verified = a.model==='verified' && a.selected;
+  const sourceLabel = saved && !a.saved_yandex.selected ? 'Источник истории' : 'Источник ответа';
+  const source = saved ? 'YandexGPT' :
+    verified && a.source==='yandex' ? 'YandexGPT Pro 5.1' :
+    verified && a.source==='simulation' ? 'Имитатор модели' : a.original_preview ? 'Журнал ContainerGuard' : 'Локальный справочник';
+  const title = d.out==='deny'?'Причина блокировки':'Нарушение в режиме Audit';
+  return `<div class="ai-result" aria-live="polite">
+    <div class="between ai-meta"><div class="flex">${badge(d)} <span>${esc(d.source)} · ${mode(d.mode)} · ${fmt(d.ts)}</span></div>
+      <span class="ai-source">${sourceLabel} <b>${esc(source)}</b></span></div>
+    ${proposalBody(p,a)}
+    ${saved}
+    ${showOriginal?originalCommand(d,a):''}
+    ${foldLocal?'<details class="ai-reference"><summary>Локальный справочник и проверка правки</summary>':
+      a.command_source?'<h3>Пояснение ContainerGuard</h3>':''}
+    <div class="ai-columns">
+      <section class="ai-facts"><h3>${title}</h3>
+      ${a.issues.map(r=>`<div class="ai-rule"><div class="flex"><code>${esc(r.code)}</code><b>${esc(fullNames[Number(r.code.slice(1))-1])}</b></div>
+        <p>${esc(r.reason)}</p>
+        <h3 class="flex">${ic('warn',17)}Риск</h3><p>${esc(r.risk)}</p></div>`).join('')}
+      ${a.gaps?.length?'<p>Не удалось проверить '+a.gaps.map(esc).join(', ')+'</p>':''}</section>
+      ${assistantRecommendation(p,a)}
+    </div>
+    ${foldLocal?'</details>':''}
+    ${verified && !saved?'<p class="ai-verified">'+ic('ok',16)+'Выбор проверен по локальным правилам. Текст рекомендации взят из справочника.</p>':''}
+    ${showOriginal?'':originalCommand(d,a)}
+  </div>`;
+}
+async function copyCorrected(p) {
+  const command = p.answer?.launch_preview;
+  if (p.answer?.command_source!=='yandex' || !command || command.includes('***')) return;
+  try {
+    await navigator.clipboard.writeText(command);
+    p.copied = 'ok';
+  } catch {
+    if (p!==dialogPage) return;
+    const field = dlg.querySelector('.ai-corrected pre');
+    if (!field) return;
+    field.focus();
+    window.getSelection().selectAllChildren(field);
+    try { p.copied = document.execCommand('copy') ? 'ok' : 'manual'; }
+    catch { p.copied = 'manual'; }
+  }
+  if (p===dialogPage) redrawDialog(false);
+}
+function assistantAction(k) {
+  if (dialogPage?.kind==='event' && ['ai-pick-temporary','ai-pick-persistent'].includes(k)) {
+    dialogPage.retention=k.slice(8);
+    return redrawDialog(false);
+  }
+  if ((k==='explain'||k==='ai-live') && dialogPage?.kind==='event') {
+    const live=k==='ai-live', choice=dialogPage.retention;
+    const d=state.events.find(e=>e.id===dialogPage.value);
+    if (!d || (live && (!canSend(d) || (d.rs.includes(4) && !choice)))) return;
+    openDialog('explanation',dialogPage.value,dialogPage);
+    if (choice) dialogPage.retention=choice;
+    return askAssistant(dialogPage,false,live);
+  }
+  const p = dialogPage;
+  if (p?.kind!=='explanation' || p.busy) return;
+  const d = state.events.find(e=>e.id===p.value);
+  if (!d) return;
+  if (k==='ai-copy') return copyCorrected(p);
+  if (k==='ai-propose') return askAssistant(p,true);
+  if (['ai-change','ai-persistent','ai-temporary','ai-retry'].includes(k)) {
+    if (k!=='ai-retry') p.retention = k==='ai-change'?null:k.slice(3);
+    return askAssistant(p);
+  }
+}
+
+function canSend(d) {
+  return d.ai==='eligible' && maySettings() && state.aiSettings.connected;
+}
+function assistantEntry(d) {
+  const saved=d.ai==='saved';
+  if (!canSend(d)) {
+    const reason = saved ? 'Запрос уже выполнен. Повторного списания не будет.' :
+      reasons[d.ai] || (state.role!=='admin'?reasons.owner:!maySettings()?reasons.direct:reasons.disconnected);
+    return `<div class="between ai-entry">
+      <div><b>${saved?'История YandexGPT':'Локальный справочник'}</b><p>${esc(reason)}</p></div>
+      ${btn('explain',saved?'Открыть ответ':'Локальный разбор','control')}
+      ${maySettings() && !saved && d.ai==='eligible' ? btn('settings','Настройки ИИ') : ''}
+    </div>`;
+  }
+  const storage=d.rs.includes(4), choice=dialogPage.retention;
+  const pick=(key,label)=>`<button class="control ${choice===key?'primary':''}" aria-pressed="${choice===key}" data-go="ai-pick-${key}">${label}</button>`;
+  return `<section class="ai-entry">
+    <div class="between"><b>YandexGPT Pro 5.1</b><span class="muted">Один запрос на событие</span></div>
+    ${storage?`<div class="ai-storage"><p>Нужны ли файлы после удаления контейнера?</p>
+      <div class="flex wrap">${pick('temporary','Нет, временные')}${pick('persistent','Да, сохранить')}</div></div>`:''}
+    <details class="ai-help"><summary>Что получит модель</summary>
+      <p>Docker · Enforce · ${d.rs.map(n=>code(n-1)).join(', ')} · без пропусков проверки${storage?' · выбранный срок хранения':''}. ${d.rs.includes(7)?r07Disclosure:''} ${commandDisclosure}</p></details>
+    <div class="between flex wrap"><button class="control primary" data-go="ai-live" ${storage&&!choice?'disabled':''}>
+      ${ic('spark',17)}Разобрать с ИИ · 1 платный запрос</button>${btn('explain','Локальный разбор')}</div>
+  </section>`;
+}
 function eventBody(d) {
   const snapshot = d.op==='snapshot';
   const reason = d.error==='incomplete' ? 'Недостаточно данных для проверки запроса' : 'Нет данных';
@@ -459,6 +753,7 @@ function eventBody(d) {
   const launched = d.started==null ? 'Нет данных' : 'Подтверждён · '+dateTime(d.started);
   const policy = d.enabled ? listCodes(d.enabled)||'Нет включённых правил' : 'Нет данных';
   return `<div class="between snapmeta">${badge(d)} <span class="muted">${dateTime(d.ts)} · ${esc(state.timezone)}</span></div>
+    ${d.rs.length && d.out!=='err' ? assistantEntry(d) : ''}
     <div class="history">ID · <code>${esc(d.id)}</code></div>
     ${step('Операция',esc(d.source)+' · '+(operations[d.op] || 'Нет данных'))}
     ${step('Политика при проверке',mode(d.mode)+' · '+esc(d.version))}
@@ -487,6 +782,11 @@ function confirmBody(k) {
 
 // Сохраняем элементы формы, фокус и прокрутку при обновлении журнала.
 function updateNode(target,source) {
+  // Раскрытие подсказки принадлежит пользователю, а не фоновому опросу.
+  if (target.nodeName==='DETAILS' && source.nodeName==='DETAILS' &&
+      target.open && target.className===source.className &&
+      target.querySelector('summary')?.textContent===source.querySelector('summary')?.textContent)
+    source.open = true;
   if (target.isEqualNode(source)) return;
   if (target.nodeName!==source.nodeName || target.nodeType!==1 ||
       ['svg','SELECT'].includes(target.nodeName) || target.dataset.go!==source.dataset.go) {
@@ -604,8 +904,144 @@ async function copyCheck(button) {
   }
 }
 
-const pages = {home, charts, rules:rulesPage, 'rule-check':ruleCheck, status:health};
-const page = () => Object.hasOwn(pages,location.hash.slice(1)) ? location.hash.slice(1) : 'home';
+let settingsVisible = false, settingsKind = 'api_key', settingsStatus = '', settingsTicket = '';
+let settingsBusy = false, settingsVisit = 0;
+const maySettings = () => state?.role === 'admin' && state.aiSettings?.available &&
+  location.protocol === 'http:' && location.hostname === '127.0.0.1';
+
+function settingsPage() {
+  const {connected, checked_at} = state.aiSettings;
+  const eyeLabel = settingsVisible ? 'Скрыть токен' : 'Показать токен';
+  return `<div class="layout">${chartSide('settings')}<main class="home">
+    <div class="intro"><h1>Настройки</h1></div>
+    <section class="box ai-settings">
+      <div class="between"><h2>Yandex Cloud · YandexGPT Pro 5.1</h2>
+        <span class="badge ${connected?'allow':'total'}">${connected?'Подключён':'Локальный режим'}</span></div>
+      ${connected ? `<p>Проверено ${dateTime(checked_at)} · Без лимита на число событий в сеансе</p>
+        <p>Каждый новый запрос оплачивается отдельно. Просмотр сохранённых ответов бесплатный.</p>
+        ${btn('settings-disconnect','Отключить','control')}` : `
+        <form id="ai-settings-form" autocomplete="off">
+          <label for="ai-account">ID сервисного аккаунта</label>
+          <input id="ai-account" name="service_account_id" autocomplete="off" maxlength="64" required ${settingsBusy?'disabled':''}
+                 spellcheck="false" autocapitalize="off">
+          <label for="ai-folder">ID каталога</label>
+          <input id="ai-folder" name="folder_id" autocomplete="off" maxlength="64" required ${settingsBusy?'disabled':''}
+                 spellcheck="false" autocapitalize="off">
+          <label for="ai-kind">Тип доступа</label>
+          <select id="ai-kind" name="credential_kind" ${settingsBusy?'disabled':''}>
+            <option value="api_key" ${settingsKind==='api_key'?'selected':''}>API-ключ</option>
+            <option value="iam_token" ${settingsKind==='iam_token'?'selected':''}>IAM-токен</option>
+          </select>
+          <label for="ai-credential">Токен</label>
+          <div class="ai-secret">
+            <input id="ai-credential" name="credential" type="${settingsVisible?'text':'password'}"
+                   autocomplete="off" maxlength="1403" required spellcheck="false" autocapitalize="off"
+                   ${settingsBusy?'disabled':''}>
+            <button type="button" class="control" data-go="settings-eye" aria-label="${eyeLabel}"
+                    title="${eyeLabel}" aria-pressed="${settingsVisible}" ${settingsBusy?'disabled':''}>
+              ${ic(settingsVisible?'eyeOff':'eye',20)}</button>
+          </div>
+          <p class="muted">Проверка запрашивает только список моделей. Введённые данные останутся в форме
+            до подключения или ухода из настроек. Генерация оплачивается отдельно в журнале.</p>
+          <div class="flex wrap">
+            <button class="control ${settingsTicket?'':'primary'}" type="submit"
+                    ${settingsBusy?'disabled':''}>Проверить подключение</button>
+            ${settingsTicket ? `<button class="control primary" type="button" data-go="settings-connect"
+                              ${settingsBusy?'disabled':''}>Подключить</button>` : ''}
+          </div>
+        </form>`}
+      <p class="muted">${commandDisclosure}</p>
+      <p role="status">${esc(settingsStatus)}</p>
+    </section>
+  </main></div>`;
+}
+
+function hideSettingsToken(clear = false) {
+  settingsVisible = false;
+  const field = $('#ai-credential');
+  if (!field) return;
+  if (clear) field.value = '';
+  field.type = 'password';
+  const button = $('[data-go="settings-eye"]');
+  button.setAttribute('aria-pressed','false');
+  button.setAttribute('aria-label','Показать токен');
+  button.title = 'Показать токен';
+  button.innerHTML = ic('eye',20);
+}
+
+function leaveSettings() {
+  hideSettingsToken(true);
+  $('#ai-settings-form')?.reset();
+  settingsKind = 'api_key';
+  settingsTicket = settingsStatus = '';
+  ++settingsVisit;
+}
+
+async function changeSettings(action, fields = {}) {
+  if (!maySettings() || settingsBusy) return;
+  const visit = settingsVisit;
+  settingsBusy = true;
+  settingsTicket = '';
+  settingsStatus = action==='check' ? 'Проверяю доступ к списку моделей…' : '';
+  render();
+  try {
+    const reply = await request('ai-settings',{action,...fields},12500);
+    if (visit!==settingsVisit) return;
+    if (action==='check') {
+      settingsTicket = reply.check_id;
+      settingsStatus = 'Модель найдена в каталоге'
+        +(Number.isFinite(reply.checked_at) ? ' · '+dateTime(reply.checked_at) : '')
+        +'. Подключение можно активировать.';
+    } else {
+      ++generation;
+      if (action==='connect') {
+        hideSettingsToken(true);
+        $('#ai-settings-form')?.reset();
+        settingsKind = 'api_key';
+      }
+      state.aiSettings = reply;
+      settingsStatus = action==='disconnect' ? 'Помощник отключён.' : 'Помощник подключён на время сеанса.';
+    }
+  } catch (e) {
+    if (visit===settingsVisit) settingsStatus = e.message;
+  } finally {
+    settingsBusy = false;
+    if (visit===settingsVisit) {
+      render();
+      if (action!=='check') refresh();
+    } else if (page()==='settings') render();
+  }
+}
+
+document.addEventListener('submit',e=>{
+  if (e.target.id!=='ai-settings-form') return;
+  e.preventDefault();
+  if (settingsBusy) return;
+  const fields = Object.fromEntries(new FormData(e.target));
+  hideSettingsToken();
+  changeSettings('check',fields);
+  delete fields.credential;
+});
+
+// Секрет остаётся только в поле ввода. Проверка относится к текущим реквизитам.
+document.addEventListener('input',e=>{
+  if (e.target.form?.id!=='ai-settings-form' || settingsBusy) return;
+  if (e.target.id==='ai-kind') settingsKind = e.target.value;
+  if (settingsTicket || settingsStatus) {
+    settingsTicket = settingsStatus = '';
+    render();
+  }
+});
+
+document.addEventListener('visibilitychange',()=>{
+  if (document.hidden) hideSettingsToken();
+});
+
+const pages = {home, charts, rules:rulesPage, 'rule-check':ruleCheck, status:health, settings:settingsPage};
+const page = () => {
+  const key = location.hash.slice(1);
+  return Object.hasOwn(pages,key) && (key!=='settings' || maySettings()) ? key : 'home';
+};
 function render() {
   if (!state || offline) return;
   selectWindow();
@@ -623,6 +1059,7 @@ function render() {
 
 function closeDialog() {
   dialogPage = null;
+  dlg.removeAttribute('aria-busy');
   dlg.close();
   dlg.replaceChildren();
 }
@@ -633,10 +1070,15 @@ function openDialog(kind,value,parent=null) {
   }
   dialogPage = {kind,value,parent};
   if (!parent) maxRows = 100;
-  redrawDialog(true);
+  // До первого ответа оставляем видимой карточку события.
+  if (kind!=='explanation') redrawDialog(true);
 }
 
 function dialogContent(p) {
+  if (p.kind==='explanation') {
+    const d = state.events.find(e=>e.id===p.value);
+    return ['Разбор события · '+esc(d?.name || 'Журнал'),d ? explanationBody(p,d) : 'Событие недоступно.'];
+  }
   if (p.kind==='journal') return ['Журнал событий',journal(p.value,p.history)];
   if (p.kind==='confirm') return confirmBody(p.value);
   if (p.kind==='event') {
@@ -655,6 +1097,13 @@ function dialogContent(p) {
 }
 
 function redrawDialog(fresh) {
+  // Не заменяем разбор маленьким окном загрузки даже при фоновом опросе.
+  if (dialogPage.reading) {
+    dlg.setAttribute('aria-busy','true');
+    dlg.querySelectorAll('[data-go="explain"],[data-go^="ai-"]').forEach(el=>{el.disabled=true;});
+    return;
+  }
+  dlg.removeAttribute('aria-busy');
   const [title,content] = dialogContent(dialogPage);
   const back = {journal:'Вернуться к журналу',rule:'Вернуться к правилу',
                 event:'К событию',plot:'Вернуться к графику',bin:'К интервалу'}[dialogPage.parent?.kind];
@@ -662,8 +1111,14 @@ function redrawDialog(fresh) {
   const html = `<div class="between dialog-head"><h2 id="dialogTitle">${title}</h2>
     <button class="close" data-go="close" aria-label="Закрыть">${ic('x',20)}</button></div>
     <div class="dialog-inner">${content}${tail?'<div class="tail">'+tail+'</div>':''}</div>`;
-  if (!fresh) { update(dlg,html); return; }
-  dlg.innerHTML = html;
+  if (fresh) dlg.innerHTML = html;
+  else update(dlg,html);
+  if (offline) {
+    dlg.querySelectorAll('button:not(.close)').forEach(el=>{el.disabled=true;});
+    dlg.querySelector('.dialog-inner').insertAdjacentHTML('beforeend',
+      '<p role="status" class="ai-warning">Нет связи с панелью. Показаны последние данные. Проверяем подключение…</p>');
+  }
+  if (!fresh) return;
   if (!dlg.open) dlg.showModal();
   dlg.querySelector('.close').focus({preventScroll:true});
   dlg.scrollTop = dialogPage.scroll || 0;
@@ -706,6 +1161,7 @@ async function request(path,data,timeout=8500) {
 
 let generation = 0;
 function signIn(message='') {
+  leaveSettings();
   ++generation;
   clearTimeout(poll);
   closeDialog();
@@ -732,10 +1188,12 @@ async function refresh(begin=false) {
     const next = await request('state');
     if (serial!==generation) return;
     if (state && next.role!==state.role) {
+      leaveSettings();
       closeDialog();
       draft = null;
       notice();
     }
+    if (state?.aiSettings?.available && !next.aiSettings?.available) leaveSettings();
     if (!state || state.timezone!==next.timezone) setClock(next.timezone);
     state = next;
     if (!admin()) draft = null;
@@ -751,7 +1209,9 @@ async function refresh(begin=false) {
       return;
     }
     offline = true;
-    closeDialog();
+    leaveSettings();
+    if (dialogPage?.kind==='explanation') redrawDialog(false);
+    else closeDialog();
     $('#login').hidden = true;
     view.hidden = false;
     $('#clock').textContent = 'Время ВМ · Нет данных';
@@ -808,6 +1268,7 @@ $('#login form').addEventListener('submit',async e=>{
 });
 $('#logout').addEventListener('click',async ()=>{
   if (task) return;
+  leaveSettings();
   ++generation;
   clearTimeout(poll);
   task = 'logout';
@@ -827,9 +1288,22 @@ $('#logout').addEventListener('click',async ()=>{
 function go(k) {
   if (k==='dismiss') return notice();
   if (k==='retry') return refresh();
-  if (!state || offline) return;
   if (k==='close') return closeDialog();
+  if (!state || offline) return;
+  if (k.startsWith('settings-') && page()==='settings') {
+    if (k==='settings-eye') {
+      settingsVisible = !settingsVisible;
+      return render();
+    }
+    if (k==='settings-disconnect') return changeSettings('disconnect');
+    if (k==='settings-connect' && settingsTicket)
+      return changeSettings('connect',{check_id:settingsTicket});
+    return;
+  }
+  if (k==='explain' || k.startsWith('ai-')) return assistantAction(k);
   if (Object.hasOwn(pages,k)) {
+    if (k==='settings' && !maySettings()) return;
+    if (page()==='settings' && k!=='settings') leaveSettings();
     closeDialog();
     location.hash = k;
     window.scrollTo(0,0);
@@ -839,7 +1313,10 @@ function go(k) {
     dialogPage = dialogPage.parent;
     return redrawDialog(true);
   }
-  if (k==='events') return openDialog('journal','all');
+  if (k==='events') {
+    if (page()==='settings') { leaveSettings(); render(); }
+    return openDialog('journal','all');
+  }
   if (k==='blocked') return openDialog('journal','deny');
   if (dialogPage?.kind==='journal' && (k==='history' || k.startsWith('filter-'))) {
     if (k==='history') dialogPage.history = !dialogPage.history;
@@ -867,6 +1344,7 @@ function go(k) {
 document.addEventListener('change',e=>{
   if (!state || offline) return;
   const input = e.target;
+  if (input.id==='ai-kind') settingsKind = input.value;
   if (input.matches('.timeRange')) {
     if (input.value==='0' && showFrom==null && !task) return refresh(true);
     periodMinutes = Number(input.value);
@@ -904,8 +1382,14 @@ dlg.addEventListener('click',e=>{
   const r = dlg.getBoundingClientRect();
   if (e.target===dlg && (e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom)) closeDialog();
 });
-window.addEventListener('hashchange',()=>{ checkCopy = null; closeDialog(); render(); window.scrollTo(0,0); });
+window.addEventListener('hashchange',()=>{
+  if (page()!=='settings') leaveSettings();
+  checkCopy = null;
+  closeDialog();
+  render();
+  window.scrollTo(0,0);
+});
 // История браузера не должна возвращать данные старого сеанса.
-window.addEventListener('pagehide',e=>{ if (e.persisted) signIn(); });
+window.addEventListener('pagehide',e=>{ leaveSettings(); if (e.persisted) signIn(); });
 window.addEventListener('pageshow',e=>{ if (e.persisted) refresh(); });
 refresh();

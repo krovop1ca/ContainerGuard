@@ -20,6 +20,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET
 RestrictSUIDSGID=yes
 LockPersonality=yes
 CapabilityBoundingSet=
+LimitCORE=0
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=@RELEASE@/.venv/bin/guard-panel serve
 Restart=on-failure

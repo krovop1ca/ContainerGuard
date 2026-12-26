@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 
 from containerguard.policies.profile import RULE_IDS
-from .migration import MIGRATE_2
+from .migration import MIGRATE_2, VERIFIED_EXPLANATION_ANSWERS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS checks (
@@ -41,6 +41,20 @@ class Journal:
             con.execute("""CREATE TABLE IF NOT EXISTS policy_rule_state (
                 version TEXT PRIMARY KEY, enabled TEXT NOT NULL
             )""")
+            con.execute(VERIFIED_EXPLANATION_ANSWERS)
+            con.execute("""CREATE TABLE IF NOT EXISTS launch_previews (
+                check_id TEXT PRIMARY KEY REFERENCES checks(id), shape TEXT NOT NULL
+            )""")
+            columns = {r[1] for r in con.execute("PRAGMA table_info(verified_explanation_answers)")}
+            if "model_text" not in columns:
+                con.execute("ALTER TABLE verified_explanation_answers ADD COLUMN model_text TEXT")
+            if "model_command" not in columns:
+                con.execute("ALTER TABLE verified_explanation_answers ADD COLUMN model_command TEXT")
+            if "command_review" not in columns:
+                con.execute("ALTER TABLE verified_explanation_answers ADD COLUMN command_review TEXT")
+            con.execute("""CREATE INDEX IF NOT EXISTS explanations_verified_yandex
+                ON explanations(check_id,id DESC)
+                WHERE source='yandex' AND outcome='verified'""")
 
     @staticmethod
     def save_flags(con, version, enabled):
@@ -58,7 +72,7 @@ class Journal:
             con.close()
 
     def record(self, key, op, version, mode, action, error, ref, correlation, results,
-               subject=None, enabled=None):
+               subject=None, enabled=None, preview=None):
         with self.transaction() as con:
             if enabled is not None:
                 self.save_flags(con, version, enabled)
@@ -69,6 +83,14 @@ class Journal:
                 (key, r.code, r.field, r.violated, r.reason if r.violated else "")
                 for r in results
             ])
+            if preview is not None:
+                con.execute("INSERT INTO launch_previews VALUES (?,?)",
+                            (key, json.dumps(preview, separators=(",", ":"))))
+
+    def launch_preview(self, key):
+        with self.transaction() as con:
+            row = con.execute("SELECT shape FROM launch_previews WHERE check_id=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
 
     def lookup(self, ref):
         with self.transaction() as con:

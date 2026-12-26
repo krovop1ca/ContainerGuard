@@ -33,3 +33,15 @@ CREATE TABLE gaps (
 );
 PRAGMA user_version=2;
 """
+
+VERIFIED_EXPLANATION_ANSWERS = """
+CREATE TABLE IF NOT EXISTS verified_explanation_answers (
+    explanation_id INTEGER PRIMARY KEY REFERENCES explanations(id),
+    verified_at INTEGER NOT NULL,
+    retention TEXT CHECK(retention IN ('temporary', 'persistent')),
+    selected TEXT NOT NULL,
+    model_text TEXT,
+    model_command TEXT,
+    command_review TEXT
+)
+"""

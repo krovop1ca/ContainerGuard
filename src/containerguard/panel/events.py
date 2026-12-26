@@ -161,6 +161,11 @@ def read_events(db_path, uid, role):
         con.execute("BEGIN")
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         rows = con.execute(CHECKS, {"subject": subject, "limit": LIMIT + 1}).fetchall()
+        attempts = dict(con.execute("""SELECT check_id,
+                CASE WHEN MAX(source='yandex' AND outcome='verified') THEN 'saved' ELSE 'attempted' END
+                FROM explanations WHERE check_id IS NOT NULL AND
+                (source='yandex' OR outcome GLOB 'yandex_*') GROUP BY check_id""")) \
+            if "explanations" in tables else {}
         flags = con.execute("SELECT version,enabled FROM policy_rule_state").fetchall() \
             if "policy_rule_state" in tables else []
         gaps = con.execute("SELECT since,resumed FROM stream_gaps ORDER BY since").fetchall() \
@@ -172,6 +177,13 @@ def read_events(db_path, uid, role):
 
     policies = {version: _flags(raw) for version, raw in flags}
     events = [_event(row, policies) for row in rows[:LIMIT]]
+    for event, row in zip(events, rows):
+        if event["rs"]:
+            event["ai"] = attempts.get(event["id"]) or (
+                "eligible" if row["scope"] == "cg10" and row["source"] == "docker"
+                and row["effective"] == "enforce" and row["op"] == "create"
+                and row["action"] == "deny" and not row["error"] and not row["missing"]
+                else "unsupported")
     since = startup // MS if startup is not None else None
     if len(rows) > LIMIT:
         since = rows[-1]["ts"] // MS + 1

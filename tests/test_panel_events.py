@@ -77,6 +77,20 @@ class EventTests(unittest.TestCase):
             self.assertEqual((event["started"], event["exitCode"]), (START // MS + 4, 0))
             self.assertEqual(event["name"], REF[:12])
 
+    def test_ai_button_distinguishes_eligible_used_and_unsupported(self):
+        key = self.record(1, "deny", codes=("R05", "R04"))
+        self.record(2, "deny", op="start", codes=("R07",))
+        def states():
+            return [e["ai"] for e in read_events(self.path, 1, "admin")["events"]]
+        self.assertEqual(states(), ["unsupported", "eligible"])
+        with self.db.transaction() as con:
+            con.execute("INSERT INTO explanations VALUES(1,1,1,?,'local','yandex_pending_temporary')", (key,))
+        self.assertEqual(states(), ["unsupported", "attempted"])
+        with self.db.transaction() as con:
+            con.execute("UPDATE explanations SET source='yandex',outcome='verified' WHERE id=1")
+        self.assertEqual(states(), ["unsupported", "saved"])
+        self.assertEqual(read_events(self.path, 2, "operator")["events"], [])
+
     def test_roles_and_log_redaction(self):
         self.complete(self.record(1, uid=2), 2, 201)
         self.complete(self.record(3, op="start"), 5, 204)

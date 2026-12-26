@@ -12,6 +12,7 @@ from containerguard.storage import snapshots
 from containerguard.policies.publication import ConfirmationRequired, VersionConflict
 from .explain import advice
 from .assistant import Assistant
+from .panel_assistant import PanelAssistant
 
 from containerguard.authz.server import decode
 
@@ -62,10 +63,13 @@ class Control:
         self.plugin = plugin
         snapshots.setup(self.journal)
         self.assistant = Assistant(self.journal)
+        self.panel_assistant = PanelAssistant(self.journal)
 
     def execute(self, uid, request):
         cmd = request["command"]
         role = self.ctl.roles.get(uid)
+        if cmd == "panel-explain":
+            return self.panel_assistant.serve(uid, self.ctl.roles, request)
         if cmd == "explain":
             return self.assistant.handle(uid, role, request)
         if role not in ("admin", "operator", "reviewer"):

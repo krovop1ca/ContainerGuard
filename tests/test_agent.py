@@ -190,6 +190,7 @@ def test_completions_transport(monkeypatch):
             payload = json.loads(body)
             assert payload["max_tokens"] == 300 and not payload["stream"]
             assert headers["OpenAI-Project"] == "example"
+            assert headers["x-data-logging-enabled"] == "false"
             fmt = payload["response_format"]
             assert fmt["type"] == "json_schema"
             schema = fmt["json_schema"]["schema"]

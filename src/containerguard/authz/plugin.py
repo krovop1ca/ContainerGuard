@@ -10,6 +10,7 @@ import sys
 import uuid
 
 from containerguard.adapters.docker import features, operation, payload
+from containerguard.adapters.launch import project
 from containerguard.authz.server import serve
 from containerguard.core.rules import evaluate
 from containerguard.storage.journal import Journal
@@ -86,7 +87,8 @@ class Plugin:
                 self.after(event, op, ref, correlation)
                 return {"Allow": True}
             if op == "create":
-                facts = features(payload(event))
+                data = payload(event)
+                facts = features(data)
             else:
                 facts = json.loads(self.journal.lookup(full_id(ref)))
                 if self.exchanges and (snapshot is None or snapshot != facts):
@@ -100,11 +102,18 @@ class Plugin:
                 # The engine may have completed the operation. Do not mask its result.
                 return {"Allow": True}
             action, ref, results = "error", None, ()
+        preview = None
+        if op == "create" and action == "deny":
+            try:
+                preview = project(data, profile.allowed_uids)
+            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+                # Optional presentation data must not change the decision.
+                pass
         try:
             self.journal.record(key, op, version, mode, action,
                                 "incomplete" if action == "error" else None, ref,
                                 correlation if action in ("allow", "warn") else None, results, subject,
-                                None if self.controller else profile.enabled)
+                                None if self.controller else profile.enabled, preview)
         except Exception as exc:
             print("journal failure", key, type(exc).__name__, file=sys.stderr, flush=True)
             action = "error"

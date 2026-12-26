@@ -12,11 +12,7 @@ from importlib.metadata import version
 from containerguard.cli.main import request
 from .events import read_events, RULES
 from .supervisor import lifecycle
-
-
-class Problem(Exception):
-    def __init__(self, status, message):
-        self.status, self.message = status, message
+from .explanations import Explanations, Problem
 
 
 def timezone():
@@ -49,6 +45,7 @@ class Backend:
     def __init__(self, db=".state/guard.sqlite3", control=request, lifecycle=lifecycle):
         self.db = db
         self.control = control
+        self.explanations = Explanations(control)
         self.lifecycle = lifecycle
         self.lock = threading.Lock()
         self.timezone = timezone()

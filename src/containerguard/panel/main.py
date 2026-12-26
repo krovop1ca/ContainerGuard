@@ -12,6 +12,8 @@ import threading
 
 from containerguard.authz.server import decode
 from .auth import LOGIN, Sessions, login_listener
+from .ai_settings import Settings
+from .ai_worker import protect_memory
 from .backend import Backend, Problem
 
 PORT = 8765
@@ -63,11 +65,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, (STATIC / name).read_bytes(), mime)
 
         sessions = self.server.sessions
+        direct = self.client_address[0] == HOST and not any(
+            name.lower() in ("forwarded", "via", "x-real-ip") or
+            name.lower().startswith(("x-forwarded-", "x-original-"))
+            for name in headers)
+        settings = self.server.ai_settings
+        keys = re.findall(r"(?:^|; *)cg10=([a-zA-Z0-9_-]{43})(?=;|$)", headers.get("Cookie", ""))
+        key = keys[0] if len(keys) == 1 else None
+        context = None
         if self.command == "POST":
             if (headers.get_all("Origin") != ["http://" + host]
                     or headers.get_all("X-CG-Panel") != ["1"]
                     or headers.get_all("Content-Type") != ["application/json"]):
                 raise Problem(403, "Недопустимый источник запроса.")
+            if self.path == "/api/ai-settings":
+                if not direct:
+                    raise Problem(403, "Настройки открываются в браузере этой ВМ.")
+                context = self.session_context(sessions, key)
+                if not settings.owner(*context[:2]):
+                    raise Problem(403, "Настройки доступны владельцу панели.")
             if len(headers.get_all("Content-Length", [])) != 1:
                 raise ValueError
             size = int(headers["Content-Length"])
@@ -83,21 +99,38 @@ class Handler(BaseHTTPRequestHandler):
                 except PermissionError:
                     raise Problem(401, "Код неверен или истёк. Получите новый код в терминале.")
                 return self.send(200, {"ok": True}, cookie=token)
-        keys = re.findall(r"(?:^|; *)cg10=([a-zA-Z0-9_-]{43})(?=;|$)", headers.get("Cookie", ""))
-        key = keys[0] if len(keys) == 1 else None
         if self.command == "POST" and self.path == "/api/logout":
             sessions.logout(key)
+            if key:
+                settings.clear(key)
             return self.send(200, {"ok": True}, cookie="")
-        try:
-            uid, role = sessions.who(key)
-        except PermissionError:
-            raise Problem(401, "Войдите в панель.")
+        uid, role, deadline = context or self.session_context(sessions, key)
         if self.command == "GET" and self.path == "/api/state":
-            return self.send(200, self.server.backend.state(uid, role))
+            state = self.server.backend.state(uid, role)
+            if direct and settings.owner(uid, role):
+                state["aiSettings"] = settings.state(key)
+            return self.send(200, state)
+        if self.command == "POST" and self.path == "/api/ai-settings":
+            def active():
+                try:
+                    return settings.owner(*sessions.who(key))
+                except PermissionError:
+                    return False
+            return self.send(200, settings.handle(uid, role, key, data, deadline, active))
+        if self.command == "POST" and self.path == "/api/explain":
+            return self.send(200, self.server.backend.explanations.handle(
+                uid, role, key, data, settings if direct else None))
         if self.command == "POST" and self.path == "/api/action":
             self.server.backend.action(uid, role, data)
             return self.send(200, {"ok": True})
         raise Problem(404, "Страница не найдена.")
+
+    @staticmethod
+    def session_context(sessions, key):
+        try:
+            return sessions.context(key)
+        except PermissionError:
+            raise Problem(401, "Войдите в панель.") from None
 
     def do_GET(self):
         try:
@@ -133,10 +166,25 @@ class Server(ThreadingHTTPServer):
         pass
 
 
-def make_server(backend, sessions, port=PORT):
+def make_server(backend, sessions, port=PORT, ai_settings=None):
     server = Server((HOST, port), Handler)
     server.backend, server.sessions = backend, sessions
+    server.ai_settings = ai_settings if ai_settings is not None else Settings()
     return server
+
+
+def expire_settings(server, stop):
+    settings = server.ai_settings
+    while not stop.wait(1):
+        with settings.lock:
+            lease = settings.current()
+        if lease:
+            try:
+                if settings.owner(*server.sessions.who(lease.session)):
+                    continue
+            except PermissionError:
+                pass
+            settings.clear(lease.session)
 
 
 def login():
@@ -188,9 +236,18 @@ def main():
             check()
         else:
             os.umask(0o077)
+            protect_memory()
             sessions = Sessions()
             with make_server(Backend(), sessions) as server, login_listener(sessions):
-                server.serve_forever()
+                stop = threading.Event()
+                janitor = threading.Thread(target=expire_settings, args=(server, stop), daemon=True)
+                janitor.start()
+                try:
+                    server.serve_forever()
+                finally:
+                    stop.set()
+                    janitor.join()
+                    server.ai_settings.clear()
     except Exception:
         print("Проверьте доступ, состояние панели и службы ContainerGuard.", file=sys.stderr)
         return 1

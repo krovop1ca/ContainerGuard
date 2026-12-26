@@ -82,6 +82,7 @@ def test_http(tmp_path):
             assert body and headers["Cache-Control"] == "no-store"
             assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
         http_call("/api/state", 401)
+        http_call("/api/explain", 401, {})
         http_call("/.state/guard.sqlite3", 401)
         http_call("/api/state", 403, Host="example.org")
         http_call("/api/login", 403, {}, Origin="http://example.org")
@@ -95,6 +96,9 @@ def test_http(tmp_path):
             assert json.loads(body) == {"ok": True}
             key = headers["Set-Cookie"].split(";")[0]
             http_call("/api/login", 401, login)
+            query = {"stage": "local", "id": "a" * 32}
+            http_call("/api/explain", 403, query, key, Origin="null")
+            http_call("/api/explain", 400, dict(query, viewer=UID), key)
             _, body = http_call("/api/state", 200, cookie=key)
             assert json.loads(body)["role"] == ("operator" if other else "admin")
             http_call("/api/action", 403, {"action": "stop", "confirm": True}, key, Origin="null")

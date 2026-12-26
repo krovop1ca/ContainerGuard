@@ -9,9 +9,9 @@ from .control import ADDRESS, COMMANDS
 
 def request(data, address=ADDRESS):
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(26 if "model_uri" in data else 8)
+        sock.settimeout(26 if "model_uri" in data or data.get("stage") == "proposal" else 8)
         sock.connect(address)
-        sock.sendall(json.dumps(data).encode() + b"\n")
+        sock.sendall(json.dumps(data, ensure_ascii=False).encode() + b"\n")
         with sock.makefile("rb") as stream:
             return json.loads(stream.readline(2**21))
 
