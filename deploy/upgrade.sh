@@ -67,6 +67,7 @@ idle
 validate_release "$unitdir" .state/policy.yaml
 previous=$(active)
 echo "before $previous"
+if [[ $action == install ]]; then docker_context preflight; fi
 if [[ $action == rollback ]]; then
     [[ -f .state/panel-previous && ! -L .state/panel-previous ]] ||
         fail_install 'Нет предыдущего выпуска для отката.'
@@ -123,6 +124,7 @@ PY
     }
     if [[ $has_panel == yes ]] && same_release; then
         .venv/bin/guard-panel check
+        docker_context activate
         echo 'already installed'
         exit 0
     fi
@@ -203,6 +205,7 @@ stop_managed
 if [[ $action == rollback ]]; then cp -p "$stage/policy.yaml" .state/policy.yaml; fi
 activate_release "$stage"
 verify_release "$stage" "$expected"
+if [[ $action == install ]]; then docker_context activate; fi
 printf '%s\n' "$backup" > "$backup/previous.tmp"
 mv -T "$backup/previous.tmp" .state/panel-previous
 trap - EXIT INT TERM HUP

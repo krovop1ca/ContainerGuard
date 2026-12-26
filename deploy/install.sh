@@ -4,6 +4,16 @@ set -euo pipefail
 umask 077
 
 units=(cg10-plugin.service cg10-engine.service cg10-panel.service)
+# Сохраняем путь до подключения scripts/lab-client.sh, без содержимого профиля.
+owner_docker_config=${DOCKER_CONFIG:-"$HOME/.docker"}
+owner_docker_override=${DOCKER_CONTEXT:+yes}${DOCKER_HOST:+yes}
+docker_context() {
+    python3 -I deploy/docker_context.py "$1" "$owner_docker_config" || return 1
+    if [[ $1 == activate && -n $owner_docker_override ]]; then
+        printf '%s\n' 'В терминале задан DOCKER_HOST или DOCKER_CONTEXT. Для проверки откройте новый терминал без этих переменных.' >&2
+    fi
+}
+
 systemctl_reader=(systemctl)
 unitdir=/etc/systemd/system
 engine=/var/lib/cg10-engine
@@ -269,6 +279,7 @@ install_initial() {
     started=1
     sudo -n systemctl start cg10-engine.service cg10-panel.service
     verify_initial
+    docker_context activate
     trap - EXIT HUP INT TERM
     printf 'Установлен выпуск %s. Службы cg10 проверены.\n' "$sha"
 }
@@ -288,6 +299,7 @@ run_install() {
         fail_install 'Неполная установка или конфликт имён служб. Автоматическая замена отменена.'
     [[ $action != rollback ]] || fail_install 'Предыдущего установленного выпуска нет.'
     check_private_state
+    if [[ $action == install ]]; then docker_context preflight; fi
     prepare_initial
     if [[ $action == install ]]; then
         install_initial

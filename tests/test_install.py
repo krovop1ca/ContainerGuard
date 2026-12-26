@@ -29,6 +29,10 @@ prepare_initial() {
     echo prepared
 }
 verify_initial() { printf 'verify\n'; [[ $SCENARIO != fail ]]; }
+docker_context() {
+    echo "context $1"
+    [[ $SCENARIO != "fail-$1" ]]
+}
 systemctl() {
     [[ $1 == show ]] || exit 98
     case "$SCENARIO:$2" in
@@ -289,6 +293,7 @@ class InstallTests(unittest.TestCase):
     def test_check_without_installation(self):
         path, out = self.simulate("fresh", "check")
         self.assertIn("prepared", out)
+        self.assertNotIn("context ", out)
         self.assertNotIn("simulate", out)
         self.assertFalse((path / "engine").exists())
         self.assertEqual(list((path / ".state").iterdir()), [path / ".state/policy.yaml"])
@@ -307,13 +312,42 @@ class InstallTests(unittest.TestCase):
         path, out = self.simulate("fresh", "install")
         self.assertIn("simulate start cg10-engine.service cg10-panel.service", out)
         self.assertIn("verify", out)
+        self.assertLess(out.index("context preflight"), out.index("prepared"))
+        self.assertLess(out.index("verify"), out.index("context activate"))
         self.assertEqual(len(list((path / "etc").glob("cg10-*.service"))), 3)
         self.assertNotIn("docker.service", out)
 
     def test_failed_activation_undoes_only_our_units(self):
         path, out = self.simulate("fail", "install", success=False)
+        self.assertNotIn("context activate", out)
         self.assertIn("verify", out)
         self.assertEqual(len(list((path / "engine").glob("disabled-*-cg10-*.service"))), 3)
         self.assertEqual(list((path / "etc").iterdir()), [])
         self.assertEqual(out.count("simulate stop cg10-"), 3)
         self.assertNotIn("docker.service", out)
+
+    def test_context_failure_stops_install(self):
+        _, out = self.simulate("fail-preflight", "install", success=False)
+        self.assertNotIn("simulate", out)
+        path, out = self.simulate("fail-activate", "install", success=False)
+        self.assertIn("context activate", out)
+        self.assertEqual(list((path / "etc").iterdir()), [])
+        self.assertEqual(out.count("simulate stop cg10-"), 3)
+
+    def test_installer_preserves_profile_path_before_lab_environment(self):
+        body = r"""
+source deploy/install.sh
+python3() {
+    [[ $1 == -I && $2 == deploy/docker_context.py && $3 == activate ]] || return 1
+    [[ $4 == "/custom profile" && $# == 4 ]] || return 1
+    echo owner-profile
+}
+export DOCKER_CONFIG=/work/.state/docker-client DOCKER_HOST=unix:///run/cg10-control/client.sock
+docker_context activate
+"""
+        result = subprocess.run(
+            [BASH, "--noprofile", "--norc", "-c", body],
+            env=dict(os.environ, DOCKER_CONFIG="/custom profile", BASH_ENV=""), cwd=ROOT,
+            text=True, encoding="utf-8", errors="replace", timeout=10, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "owner-profile")
